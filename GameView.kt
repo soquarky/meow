@@ -31,13 +31,32 @@ class GameView(context: Context, attrs: AttributeSet? = null) : SurfaceView(cont
     private var joystickY = 0f
     private var isStylusActive = false
     private var stylusPressure = 0f
+    
+    // Attack button
+    private val attackButtonRadius = 80f
+
+    // Socket reference
+    private var socketManager: SocketManager? = null
 
     init {
         holder.addCallback(this)
         paint.isAntiAlias = true
     }
 
-    data class PlayerData(val id: String, var x: Float, var y: Float, val color: Int, var health: Int)
+    data class PlayerData(
+        val id: String, 
+        var x: Float, 
+        var y: Float, 
+        var color: Int, 
+        var health: Int,
+        var kills: Int = 0,
+        var armor: Int = 100,
+        var energy: Int = 100
+    )
+
+    fun setSocketManager(manager: SocketManager) {
+        socketManager = manager
+    }
 
     fun updatePlayers(newPlayers: Map<String, PlayerData>) {
         players.clear()
@@ -50,6 +69,50 @@ class GameView(context: Context, attrs: AttributeSet? = null) : SurfaceView(cont
         myY = y
         myColor = color
         myHealth = health
+    }
+    
+    // Incremental update methods for socket events
+    fun applyPlayerMoved(id: String, x: Float, y: Float) {
+        players[id]?.let {
+            it.x = x
+            it.y = y
+        }
+    }
+    
+    fun applyPlayerDamaged(id: String, newHealth: Int) {
+        if (id == myId) {
+            myHealth = newHealth
+        } else {
+            players[id]?.health = newHealth
+        }
+    }
+    
+    fun applyPlayerKilled(id: String) {
+        if (id == myId) {
+            myHealth = 0
+        } else {
+            players[id]?.health = 0
+        }
+    }
+    
+    fun applyPlayerRespawned(p: PlayerData) {
+        if (p.id == myId) {
+            myX = p.x
+            myY = p.y
+            myHealth = p.health
+        } else {
+            players[p.id] = p
+        }
+    }
+    
+    fun applyNewPlayer(p: PlayerData) {
+        if (p.id != myId) {
+            players[p.id] = p
+        }
+    }
+    
+    fun removePlayer(id: String) {
+        players.remove(id)
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
@@ -86,7 +149,8 @@ class GameView(context: Context, attrs: AttributeSet? = null) : SurfaceView(cont
             myX = myX.coerceIn(0f, WORLD_SIZE)
             myY = myY.coerceIn(0f, WORLD_SIZE)
             
-            // Notify socket (would be called from MainActivity/SocketManager)
+            // Send movement to server
+            socketManager?.sendMovement(myX, myY)
         }
     }
 
@@ -123,7 +187,7 @@ class GameView(context: Context, attrs: AttributeSet? = null) : SurfaceView(cont
 
         canvas.restore()
 
-        // Draw UI (Joystick, Buttons)
+        // Draw UI (Joystick, Attack Button)
         drawUI(canvas)
     }
 
@@ -168,6 +232,14 @@ class GameView(context: Context, attrs: AttributeSet? = null) : SurfaceView(cont
         paint.color = Color.argb(100, 255, 255, 255)
         canvas.drawCircle(200f + joystickX * 60, height - 200f + joystickY * 60, 50f, paint)
 
+        // Attack Button (right side)
+        paint.color = Color.argb(70, 255, 0, 0)
+        canvas.drawCircle(width - 150f, height - 200f, attackButtonRadius, paint)
+        paint.color = Color.WHITE
+        paint.textSize = 30f
+        paint.textAlign = Paint.Align.CENTER
+        canvas.drawText("ATK", width - 150f, height - 190f, paint)
+
         // Stylus Indicator
         if (isStylusActive) {
             paint.color = Color.YELLOW
@@ -184,6 +256,17 @@ class GameView(context: Context, attrs: AttributeSet? = null) : SurfaceView(cont
         // Detect Stylus
         isStylusActive = event.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS
         stylusPressure = event.pressure
+
+        // Check if attack button was pressed
+        val attackDist = Math.sqrt(
+            Math.pow((x - (width - 150f)).toDouble(), 2.0) + 
+            Math.pow((y - (height - 200f)).toDouble(), 2.0)
+        ).toFloat()
+        
+        if (attackDist < attackButtonRadius && event.action == MotionEvent.ACTION_DOWN) {
+            socketManager?.attack(stylusPressure)
+            return true
+        }
 
         when (event.action) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
